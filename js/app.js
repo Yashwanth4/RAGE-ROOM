@@ -37,7 +37,40 @@ const game3dReady = import('./game3d.js').then((m) => m.default).catch((e) => { 
 
   // ------------------------------------------------------------ setup: photo crop
   const crop = $('crop-canvas'), cctx = crop.getContext('2d');
-  let img = null, cz = 1.4, cx = 0, cy = 0, useDummy = true;
+  let img = null, cz = 1.4, cx = 0, cy = 0, useDummy = true, landmarks = null, detectToken = 0;
+  const faceTools = Promise.all([import('./facefit.js'), import('./facemesh.js')]).catch(() => null);
+  function setStatus(text, cls) {
+    const el = $('face-status');
+    el.className = 'face-status ' + (cls || ''); el.textContent = text; el.classList.toggle('hidden', !text);
+  }
+  // Find the face, then centre and scale the crop so the eyes sit on the guides
+  async function autoAlign(im) {
+    const token = ++detectToken;
+    landmarks = null;
+    setStatus('Finding the face…', 'busy');
+    try {
+      const tools = await faceTools;
+      if (!tools) throw new Error('face tools unavailable');
+      const [ff, fm] = tools;
+      const lms = await ff.detectFace(im);
+      if (token !== detectToken) return;
+      if (!lms) { setStatus("Couldn't find a face. Drag and zoom to line it up yourself.", 'warn'); return; }
+      landmarks = lms;
+      const { l, r } = fm.eyeCentres(im, lms);
+      const k = 120 / 0.86, eyeGap = 2 * 0.34 * k, eyeY = 120 - 0.12 * k;
+      const base = 240 / Math.min(im.width, im.height);
+      const sc = eyeGap / Math.max(1, Math.hypot(r.x - l.x, r.y - l.y));
+      const mx = (l.x + r.x) / 2, my = (l.y + r.y) / 2;
+      cz = Math.min(8, Math.max(0.3, sc / base));
+      $('crop-zoom').max = Math.max(4, Math.ceil(cz * 1.5)); $('crop-zoom').min = Math.min(1, cz * 0.7); $('crop-zoom').value = cz;
+      cx = (im.width * sc) / 2 - mx * sc; cy = eyeY - my * sc - (120 - (im.height * sc) / 2);
+      drawCrop();
+      setStatus('✓ Face found and lined up automatically', 'ok');
+    } catch (err) {
+      console.warn(err);
+      if (token === detectToken) setStatus('Face finder unavailable. Drag and zoom to line it up yourself.', 'warn');
+    }
+  }
   const guide = $('crop-guide').getContext('2d');
   function drawGuides() {
     guide.clearRect(0, 0, 240, 240);
@@ -66,7 +99,9 @@ const game3dReady = import('./game3d.js').then((m) => m.default).catch((e) => { 
       // guess: faces are usually in the upper-middle of a portrait
       if (im.height > im.width * 1.1) cy = 240 * 0.12 * cz;
       $('crop-empty').classList.add('hidden'); $('crop-controls').classList.remove('hidden');
+      $('crop-zoom').min = 1; $('crop-zoom').max = 4;
       drawCrop(); URL.revokeObjectURL(url);
+      autoAlign(im);
     };
     im.src = url;
   });
@@ -79,9 +114,9 @@ const game3dReady = import('./game3d.js').then((m) => m.default).catch((e) => { 
     cx = drag.cx + (e.clientX - drag.x) * k; cy = drag.cy + (e.clientY - drag.y) * k; drawCrop();
   });
   crop.addEventListener('pointerup', () => (drag = null));
-  crop.addEventListener('wheel', (e) => { if (!img) return; e.preventDefault(); cz = Math.min(4, Math.max(1, cz - e.deltaY * 0.002)); $('crop-zoom').value = cz; drawCrop(); }, { passive: false });
+  crop.addEventListener('wheel', (e) => { if (!img) return; e.preventDefault(); cz = Math.min(+$('crop-zoom').max, Math.max(+$('crop-zoom').min, cz - e.deltaY * 0.002)); $('crop-zoom').value = cz; drawCrop(); }, { passive: false });
   $('btn-dummy').addEventListener('click', () => {
-    img = null; useDummy = true; cctx.clearRect(0, 0, 240, 240); drawGuides();
+    img = null; useDummy = true; landmarks = null; detectToken++; setStatus(''); cctx.clearRect(0, 0, 240, 240); drawGuides();
     $('crop-empty').classList.remove('hidden'); $('crop-controls').classList.add('hidden'); $('photo-input').value = '';
     Sound.init(); Sound.play('pop');
   });
@@ -163,7 +198,11 @@ const game3dReady = import('./game3d.js').then((m) => m.default).catch((e) => { 
 
   $('btn-enter').addEventListener('click', async () => {
     Sound.init(); Sound.play('punch');
-    session = { name: $('target-name').value, anger: +anger.value, face: faceCanvas(), startedAt: Date.now() };
+    let faceMesh = null;
+    if (mode === '3d' && landmarks && img && !useDummy) {
+      try { const tools = await faceTools; faceMesh = tools ? tools[1].buildFaceMesh(img, landmarks) : null; } catch (e) { console.warn(e); }
+    }
+    session = { name: $('target-name').value, anger: +anger.value, face: faceCanvas(), faceMesh, startedAt: Date.now() };
     $('btn-done').textContent = 'I feel better ✨';
     show('arena');
     $('loading3d').classList.toggle('hidden', mode !== '3d');

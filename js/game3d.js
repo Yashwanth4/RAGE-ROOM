@@ -26,7 +26,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 let canvas, renderer, scene, camera, camBase = new THREE.Vector3(), camLook = new THREE.Vector3(0, 1.28, 0);
 let world, parts = {}, partList = [], meshes = {}, restPose = {}, totalMass = 0, mouseBody = null, grabC = null, grabPlane = null;
-let head = {}, faceTex, faceCanvas, faceCtx, faceBase, faceImg = null, skinCol = '#f2c49b', hairCol = '#4a2c1a', targetName = '';
+let head = {}, faceImg = null, skinCol = '#f2c49b', hairCol = '#4a2c1a', targetName = '';
 let hands = {}, handModels = {}, swing = null, nextHand = 1;
 let projectiles = [], toRemove = [], splats = [], particles = [], spritePool = [];
 let springOn = true, koTimer = 0, slowmo = 0, hitStop = 0, shake = 0, flashEl, fxLayer, bubbleEl;
@@ -332,7 +332,10 @@ function buildDummyMeshes() {
 }
 
 // ----------------------------------------------------------------- the head
+// Two looks: (a) a face mask built from the photo's own landmarks (when a face was detected),
+// (b) fallback: photo projected onto a sculpted head, or a cartoon face for the mystery dummy.
 const HEAD_R = 0.14, UV_S = 0.5 / 1.18, PHOTO_R = 0.86;
+const HA = 0.9, HB = 1.1, HC = 0.98; // head ellipsoid proportions (x, y, z)
 function gauss(d, c, sigma) { const dx = d.x - c[0], dy = d.y - c[1], dz = d.z - c[2]; return Math.exp(-(dx * dx + dy * dy + dz * dz) / (2 * sigma * sigma)); }
 function nrm(x, y, z) { const l = Math.hypot(x, y, z); return [x / l, y / l, z / l]; }
 const FEAT = {
@@ -340,49 +343,72 @@ const FEAT = {
   browL: nrm(-0.3, 0.26, 0.92), browR: nrm(0.3, 0.26, 0.92), cheekL: nrm(-0.46, -0.16, 0.87), cheekR: nrm(0.46, -0.16, 0.87),
   chin: nrm(0, -0.62, 0.78), lips: nrm(0, -0.37, 0.93),
 };
-function buildHead() {
+const LMI = {
+  oval: [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109],
+  eyes: [
+    { upper: [246, 161, 160, 159, 158, 157, 173], lower: [7, 163, 144, 145, 153, 154, 155], crease: [247, 30, 29, 27, 28, 56, 190] },
+    { upper: [466, 388, 387, 386, 385, 384, 398], lower: [249, 390, 373, 374, 380, 381, 382], crease: [467, 260, 259, 257, 258, 286, 414] },
+  ],
+  brows: [70, 63, 105, 66, 107, 46, 53, 52, 65, 55, 300, 293, 334, 296, 336, 276, 283, 282, 295, 285],
+};
+
+function makeHeadGeo(sculpt) {
   const g = new THREE.SphereGeometry(HEAD_R, 110, 84);
   const pos = g.attributes.position, uv = g.attributes.uv, d = new THREE.Vector3();
   for (let i = 0; i < pos.count; i++) {
     d.set(pos.getX(i), pos.getY(i), pos.getZ(i)).normalize();
     let r = 1;
-    r += 0.17 * gauss(d, FEAT.nose, 0.085) + 0.09 * gauss(d, FEAT.noseTip, 0.06);
-    r -= 0.045 * (gauss(d, FEAT.eyeL, 0.09) + gauss(d, FEAT.eyeR, 0.09));
-    r += 0.03 * (gauss(d, FEAT.browL, 0.09) + gauss(d, FEAT.browR, 0.09));
-    r += 0.035 * (gauss(d, FEAT.cheekL, 0.13) + gauss(d, FEAT.cheekR, 0.13));
-    r += 0.05 * gauss(d, FEAT.chin, 0.12) + 0.02 * gauss(d, FEAT.lips, 0.05);
-    let x = d.x * r * 0.9, y = d.y * r * 1.1, z = d.z * r * 0.98;
+    r += sculpt * (0.17 * gauss(d, FEAT.nose, 0.085) + 0.09 * gauss(d, FEAT.noseTip, 0.06));
+    r -= sculpt * 0.045 * (gauss(d, FEAT.eyeL, 0.09) + gauss(d, FEAT.eyeR, 0.09));
+    r += sculpt * 0.03 * (gauss(d, FEAT.browL, 0.09) + gauss(d, FEAT.browR, 0.09));
+    r += sculpt * 0.035 * (gauss(d, FEAT.cheekL, 0.13) + gauss(d, FEAT.cheekR, 0.13));
+    r += 0.05 * gauss(d, FEAT.chin, 0.12) + sculpt * 0.02 * gauss(d, FEAT.lips, 0.05);
+    let x = d.x * r * HA, y = d.y * r * HB, z = d.z * r * HC;
     if (d.y < 0) x *= 1 - 0.2 * Math.pow(-d.y, 1.6); // jaw taper
-    if (d.z < -0.2) z *= 1.04; // rounder back of head
+    if (d.z < -0.2) { z *= 1.06; y *= 1.02; } // fuller back of the skull
+    if (d.y > 0.2 && Math.abs(d.x) > 0.5) x *= 0.97; // flatter temples
     pos.setXYZ(i, x * HEAD_R, y * HEAD_R, z * HEAD_R);
-    // UV: front-facing planar projection for the photo, back of head wraps to the skin ring
     let u, v;
     if (d.z >= 0) { u = 0.5 + d.x * UV_S; v = 0.5 + d.y * UV_S; }
     else { const rr = Math.hypot(d.x, d.y) || 1e-4, k = (1 + -d.z * 0.16) / rr; u = 0.5 + d.x * k * UV_S; v = 0.5 + d.y * k * UV_S; }
     uv.setXY(i, u, v);
   }
   g.computeVertexNormals();
-  head.base = Float32Array.from(pos.array);
-  head.baseNormals = Float32Array.from(g.attributes.normal.array);
-  head.geo = g;
+  return g;
+}
+
+function makeSurface() {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1024;
+  const base = document.createElement('canvas'); base.width = base.height = 1024;
+  const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  return { canvas, ctx: canvas.getContext('2d'), base, tex };
+}
+function setDeformBase(mesh) {
+  const g = mesh.geometry;
+  mesh.userData.rest = Float32Array.from(g.attributes.position.array);
+  mesh.userData.restN = Float32Array.from(g.attributes.normal.array);
+}
+
+function buildHead() {
+  head.geoSculpt = makeHeadGeo(1);
+  head.geoSmooth = makeHeadGeo(0);
   head.dents = [];
   head.squish = { a: 0, v: 0 };
-
-  faceCanvas = document.createElement('canvas'); faceCanvas.width = faceCanvas.height = 1024;
-  faceCtx = faceCanvas.getContext('2d');
-  faceTex = new THREE.CanvasTexture(faceCanvas); faceTex.colorSpace = THREE.SRGBColorSpace; faceTex.anisotropy = 8;
-  head.mat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.62 });
+  head.expr = { blink: 0, wince: 0, winceT: 0, jaw: 0, nextBlink: 2, blinkT: -1 };
+  head.skin = makeSurface();
+  head.maskSurf = makeSurface();
+  head.decals = [];
+  head.mat = new THREE.MeshStandardMaterial({ map: head.skin.tex, roughness: 0.62 });
+  head.maskMat = new THREE.MeshStandardMaterial({ map: head.maskSurf.tex, roughness: 0.6, vertexColors: true, transparent: true });
 
   const hg = new THREE.Group(); hg.userData.part = 'head'; scene.add(hg); meshes.head = hg;
   head.inner = new THREE.Group(); hg.add(head.inner);
-  head.mesh = addMesh(head.inner, g, head.mat); head.mesh.userData.part = 'head';
+  head.mesh = addMesh(head.inner, head.geoSculpt, head.mat); head.mesh.userData.part = 'head';
+  setDeformBase(head.mesh);
   head.skinMat = mat(SKIN, { roughness: 0.6 });
-  for (const s of [-1, 1]) {
-    addMesh(head.inner, new THREE.SphereGeometry(0.03, 16, 12), head.skinMat, [s * HEAD_R * 0.9, -0.005, -0.012], [0.45, 1, 0.8]);
-  }
+  for (const s of [-1, 1]) addMesh(head.inner, new THREE.SphereGeometry(0.03, 16, 12), head.skinMat, [s * HEAD_R * 0.89, -0.008, -0.014], [0.45, 1.05, 0.8]);
   head.hairMat = mat(0x4a2c1a, { roughness: 0.85 });
   head.hair = addMesh(head.inner, new THREE.SphereGeometry(HEAD_R * 1.045, 64, 32, 0, Math.PI * 2, 0, Math.PI * 0.5), head.hairMat, [0, 0.008, -0.006], [0.92, 1.12, 1.0], [-0.42, 0, 0]);
-  // dizzy stars ring
   head.stars = new THREE.Group(); hg.add(head.stars);
   const starMat = new THREE.SpriteMaterial({ map: spriteTex('star'), color: 0xffd23f, depthWrite: false });
   for (let i = 0; i < 4; i++) { const sp = new THREE.Sprite(starMat); sp.scale.setScalar(0.06); head.stars.add(sp); }
@@ -403,32 +429,41 @@ function setNamePlate(name) {
   meshes.nameplate.visible = !!name;
 }
 
-function sampleColor(src, fx, fy, fw) {
-  const n = src.width, c = document.createElement('canvas'); c.width = c.height = 8;
-  const g = c.getContext('2d'); g.drawImage(src, fx * n, fy * n, fw * n, fw * n, 0, 0, 8, 8);
-  const d = g.getImageData(0, 0, 8, 8).data; let r = 0, gg = 0, b = 0;
-  for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
-  const k = d.length / 4; return `rgb(${(r / k) | 0},${(gg / k) | 0},${(b / k) | 0})`;
+function sampleAt(src, cx, cy, r) {
+  const c = document.createElement('canvas'); c.width = c.height = 6;
+  const g = c.getContext('2d'); g.drawImage(src, cx - r, cy - r, r * 2, r * 2, 0, 0, 6, 6);
+  const d = g.getImageData(0, 0, 6, 6).data; let R = 0, G = 0, B = 0;
+  for (let i = 0; i < d.length; i += 4) { R += d[i]; G += d[i + 1]; B += d[i + 2]; }
+  const k = d.length / 4; return [R / k, G / k, B / k];
 }
+const rgb = (a) => `rgb(${a[0] | 0},${a[1] | 0},${a[2] | 0})`;
 
-function setFace(face) {
-  faceImg = face;
-  if (face) {
-    const l = sampleColor(face, 0.2, 0.52, 0.1), r = sampleColor(face, 0.7, 0.52, 0.1);
-    const pl = (s) => s.match(/\d+/g).map(Number);
-    const [a, b] = [pl(l), pl(r)];
-    skinCol = `rgb(${(a[0] + b[0]) >> 1},${(a[1] + b[1]) >> 1},${(a[2] + b[2]) >> 1})`;
-    hairCol = sampleColor(face, 0.45, 0.03, 0.1);
+function setFace(face, faceMesh) {
+  faceImg = face; head.fm = faceMesh || null;
+  if (faceMesh) {
+    const P = faceMesh.pts, N = faceMesh.canvas.width;
+    const c1 = sampleAt(faceMesh.canvas, P[205].u * N, P[205].v * N, N * 0.02), c2 = sampleAt(faceMesh.canvas, P[425].u * N, P[425].v * N, N * 0.02);
+    skinCol = rgb([(c1[0] + c2[0]) / 2, (c1[1] + c2[1]) / 2, (c1[2] + c2[2]) / 2]);
+    const fh = P[152].v - P[10].v;
+    hairCol = rgb(sampleAt(faceMesh.canvas, P[10].u * N, (P[10].v - fh * 0.12) * N, N * 0.025));
+  } else if (face) {
+    const n = face.width;
+    const a = sampleAt(face, 0.25 * n, 0.57 * n, n * 0.05), b = sampleAt(face, 0.75 * n, 0.57 * n, n * 0.05);
+    skinCol = rgb([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]);
+    hairCol = rgb(sampleAt(face, 0.5 * n, 0.06 * n, n * 0.05));
   } else { skinCol = '#f2c49b'; hairCol = '#4a2c1a'; }
   head.skinMat.color.set(skinCol);
   head.hairMat.color.set(hairCol);
-  head.hair.visible = true;
-  // base layer: skin + feathered photo
-  faceBase = document.createElement('canvas'); faceBase.width = faceBase.height = 1024;
-  const g = faceBase.getContext('2d'), T = 1024, R = PHOTO_R * UV_S * T;
+
+  head.mesh.geometry = faceMesh ? head.geoSmooth : head.geoSculpt;
+  setDeformBase(head.mesh);
+
+  // skin surface: plain skin, or skin + feathered projected photo (fallback)
+  const g = head.skin.base.getContext('2d'), T = 1024, R = PHOTO_R * UV_S * T;
+  g.globalCompositeOperation = 'source-over';
   g.fillStyle = skinCol; g.fillRect(0, 0, T, T);
-  if (face) {
-    const tmp = document.createElement('canvas'); tmp.width = tmp.height = 1024;
+  if (face && !faceMesh) {
+    const tmp = document.createElement('canvas'); tmp.width = tmp.height = T;
     const tg = tmp.getContext('2d');
     tg.drawImage(face, T / 2 - R, T / 2 - R, R * 2, R * 2);
     const mask = tg.createRadialGradient(T / 2, T / 2, R * 0.82, T / 2, T / 2, R);
@@ -436,11 +471,69 @@ function setFace(face) {
     tg.globalCompositeOperation = 'destination-in'; tg.fillStyle = mask; tg.fillRect(0, 0, T, T);
     g.drawImage(tmp, 0, 0);
   }
+  buildMask(faceMesh);
   head.decals = [];
   faceDirty = true;
 }
 
-// map a direction on the unit head sphere to face-canvas pixels (matches the UV projection)
+// --- face mask from landmarks
+function ellZ(x, y) {
+  const a = HA * HEAD_R, b = HB * HEAD_R, c = HC * HEAD_R;
+  const k = 1 - (x / a) ** 2 - (y / b) ** 2;
+  return k > 0 ? c * Math.sqrt(k) : 0;
+}
+function buildMask(fm) {
+  if (head.mask) { head.inner.remove(head.mask); head.mask.geometry.dispose(); head.mask = null; }
+  if (!fm) { head.hair.rotation.x = -0.42; return; }
+  const P = fm.pts, n = P.length;
+  // level the eyes (undo head roll in the photo)
+  const eL = { u: (P[33].u + P[133].u) / 2, v: (P[33].v + P[133].v) / 2 }, eR = { u: (P[362].u + P[263].u) / 2, v: (P[362].v + P[263].v) / 2 };
+  const ang = Math.atan2(eR.v - eL.v, eR.u - eL.u), ca = Math.cos(-ang), sa = Math.sin(-ang);
+  const em = { u: (eL.u + eR.u) / 2, v: (eL.v + eR.v) / 2 };
+  const rot = P.map((p) => { const du = p.u - em.u, dv = p.v - em.v; return { u: du * ca - dv * sa, v: du * sa + dv * ca, z: p.z }; });
+  const faceW = 2 * HA * HEAD_R * 0.9;
+  const s = faceW / Math.abs(rot[454].u - rot[234].u);
+  const cxu = (rot[454].u + rot[234].u) / 2;
+  const EYE_Y = 0.12 * HB * HEAD_R;
+  let sy = s;
+  const chinY = EYE_Y - rot[152].v * s, minY = -HB * HEAD_R * 0.97;
+  if (chinY < minY) sy = (EYE_Y - minY) / rot[152].v;
+  const pos = new Float32Array(n * 3), uv = new Float32Array(n * 2), col = new Float32Array(n * 4);
+  const isOval = new Uint8Array(n); LMI.oval.forEach((i) => (isOval[i] = 1));
+  const xy = rot.map((p) => [Math.max(-HA * HEAD_R * 0.97, Math.min(HA * HEAD_R * 0.97, (p.u - cxu) * s)), EYE_Y - p.v * sy]);
+  let zc = 0; for (const i of LMI.oval) zc += ellZ(xy[i][0], xy[i][1]) + rot[i].z * s; zc /= LMI.oval.length;
+  for (let i = 0; i < n; i++) {
+    const [x, y] = xy[i], base = ellZ(x, y);
+    let z = zc - rot[i].z * s;
+    z = isOval[i] ? base - 0.0015 : Math.max(z, base + 0.0015);
+    pos.set([x, y, z], i * 3);
+    uv.set([P[i].u, 1 - P[i].v], i * 2);
+    col.set([1, 1, 1, isOval[i] ? 0 : 1], i * 4);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 4));
+  // consistent winding: front faces point toward +z
+  const idx = fm.tris.slice();
+  for (let t = 0; t < idx.length; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const cr = (pos[b] - pos[a]) * (pos[c + 1] - pos[a + 1]) - (pos[b + 1] - pos[a + 1]) * (pos[c] - pos[a]);
+    if (cr < 0) { const tmp = idx[t + 1]; idx[t + 1] = idx[t + 2]; idx[t + 2] = tmp; }
+  }
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  head.mask = new THREE.Mesh(g, head.maskMat);
+  head.mask.userData.part = 'head'; head.mask.receiveShadow = true; head.mask.renderOrder = 2;
+  head.inner.add(head.mask);
+  setDeformBase(head.mask);
+  head.maskSurf.base.getContext('2d').drawImage(fm.canvas, 0, 0, 1024, 1024);
+  // hairline sits right at the top of the forehead
+  const y10 = pos[10 * 3 + 1];
+  head.hair.rotation.x = -Math.asin(clamp((y10 + 0.006) / (HEAD_R * 1.045 * 1.12), -0.95, 0.95));
+}
+
+// map a direction on the unit head sphere to skin-canvas pixels (matches the UV projection)
 function dirToCanvas(x, y) { return [(0.5 + x * UV_S) * 1024, (1 - (0.5 + y * UV_S)) * 1024]; }
 
 function drawCartoonFace(g) {
@@ -464,21 +557,15 @@ function drawCartoonFace(g) {
   }
 }
 
-function paintFace() {
-  const g = faceCtx;
-  g.drawImage(faceBase, 0, 0);
-  if (!faceImg) drawCartoonFace(g);
-  if (bruise > 0.02) {
-    for (const sx of [-0.46, 0.46]) {
-      const [x, y] = dirToCanvas(sx, -0.1);
-      const gr = g.createRadialGradient(x, y, 4, x, y, 120);
-      gr.addColorStop(0, `rgba(225,45,70,${bruise * 0.5})`); gr.addColorStop(1, 'rgba(225,45,70,0)');
-      g.fillStyle = gr; g.fillRect(x - 130, y - 130, 260, 260);
-    }
-  }
+function drawBlush(g, x, y, r) {
+  const gr = g.createRadialGradient(x, y, 4, x, y, r);
+  gr.addColorStop(0, `rgba(225,45,70,${bruise * 0.5})`); gr.addColorStop(1, 'rgba(225,45,70,0)');
+  g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+}
+function drawDecals(g, surf) {
   const now = performance.now();
-  head.decals = head.decals.filter((d) => now - d.born < 35000);
   for (const d of head.decals) {
+    if (d.surf !== surf) continue;
     const age = (now - d.born) / 1000;
     g.save(); g.globalAlpha = clamp(1 - (age - 25) / 10, 0, 1); g.translate(d.x, d.y); g.rotate(d.rot);
     if (d.kind === 'hand') {
@@ -489,8 +576,58 @@ function paintFace() {
     } else drawSplat(g, 0, 0, 70 * d.size, d.kind, d.seed);
     g.restore();
   }
-  faceTex.needsUpdate = true;
+}
+function paintFace() {
+  const now = performance.now();
+  head.decals = head.decals.filter((d) => now - d.born < 35000);
+  const g = head.skin.ctx;
+  g.drawImage(head.skin.base, 0, 0);
+  if (!faceImg) drawCartoonFace(g);
+  if (bruise > 0.02 && !head.mask) for (const sx of [-0.46, 0.46]) { const [x, y] = dirToCanvas(sx, -0.1); drawBlush(g, x, y, 120); }
+  drawDecals(g, 'skin');
+  head.skin.tex.needsUpdate = true;
+  if (head.mask) {
+    const m = head.maskSurf.ctx, P = head.fm.pts;
+    m.drawImage(head.maskSurf.base, 0, 0);
+    const r = Math.abs(P[454].u - P[234].u) * 1024 * 0.2;
+    if (bruise > 0.02) for (const i of [205, 425]) drawBlush(m, P[i].u * 1024, P[i].v * 1024, r);
+    m.save(); const k = Math.abs(P[454].u - P[234].u) * 2.1; drawDecalsScaled(m, k); m.restore();
+    head.maskSurf.tex.needsUpdate = true;
+  }
   faceDirty = false;
+}
+// decals on the mask use the photo's scale (the face fills more of that texture)
+function drawDecalsScaled(g, k) {
+  const saved = head.decals.map((d) => d.size);
+  head.decals.forEach((d) => { if (d.surf === 'mask') d.size = d.baseSize * k; });
+  drawDecals(g, 'mask');
+  head.decals.forEach((d, i) => (d.size = saved[i]));
+}
+
+// --- expressions on the photo face: blink, wince, dizzy, K.O.
+function exprOffsets(out) {
+  const ex = head.expr, rest = head.mask.userData.rest;
+  out.fill(0);
+  const shut = clamp(Math.max(ex.blink, ex.wince, koTimer > 0 ? 1 : 0, dizzy > 0 ? 0.55 : 0), 0, 1);
+  if (shut > 0.001) {
+    for (const e of LMI.eyes) e.upper.forEach((u, k) => {
+      const l = e.lower[k], c = e.crease[k];
+      for (let a = 0; a < 3; a++) {
+        const d = (rest[l * 3 + a] - rest[u * 3 + a]) * (a === 2 ? 0 : 1);
+        out[u * 3 + a] += d * shut * 0.95; out[c * 3 + a] += d * shut * 0.45;
+      }
+    });
+  }
+  const frown = Math.max(ex.wince, koTimer > 0 ? 0.6 : 0);
+  if (frown > 0.001) for (const b of LMI.brows) out[b * 3 + 1] -= frown * HEAD_R * 0.05;
+  if (ex.jaw > 0.001) {
+    const lipY = rest[14 * 3 + 1];
+    for (let i = 0; i < rest.length / 3; i++) {
+      const y = rest[i * 3 + 1];
+      if (y < lipY + 0.001) out[i * 3 + 1] -= ex.jaw * HEAD_R * 0.09 * clamp((lipY + 0.001 - y) / (HEAD_R * 0.05), 0, 1);
+    }
+  }
+  return shut + frown + ex.jaw;
 }
 
 // ====================================================================== first-person hands & weapons
@@ -568,12 +705,12 @@ function showWeaponModels() {
 }
 
 // ====================================================================== start/stop
-function start({ face, name, anger }) {
+function start({ face, faceMesh, name, anger }) {
   targetName = (name || '').trim().toUpperCase();
   rageStart = rage = anger * 10; depleted = false; milestones = {};
   stats = { hits: 0, combo: 0, bestCombo: 0, comboTimer: 0, weapons: {}, start: performance.now(), thrown: 0, flings: 0 };
   bruise = 0; dizzy = 0; expression = 'smug';
-  setFace(face); setNamePlate(targetName);
+  setFace(face, faceMesh); setNamePlate(targetName);
   resetPose(); clearSplats();
   resize();
   running = true; lastT = performance.now();
@@ -616,7 +753,8 @@ function raycastDummy(n) {
   const hit = raycaster.intersectObjects(dummyMeshList(), true)[0];
   if (!hit) return null;
   let o = hit.object; while (o && !o.userData.part) o = o.parent;
-  return { point: hit.point, part: o.userData.part, uv: o.userData.part === 'head' && hit.object === head.mesh ? hit.uv : null, ray: raycaster.ray.direction.clone() };
+  const surf = hit.object === head.mesh ? 'skin' : hit.object === head.mask ? 'mask' : null;
+  return { point: hit.point, part: o.userData.part, face: surf ? { uv: hit.uv, surf } : null, ray: raycaster.ray.direction.clone() };
 }
 
 function onDown(e) {
@@ -737,7 +875,7 @@ function strike(h, dir, strength) {
       else if (w.style === 'down') d = new THREE.Vector3(0, -0.8, 0).add(fwd.multiplyScalar(0.7)).normalize();
       else d = fwd.add(new THREE.Vector3(rnd(-0.15, 0.15), 0.08, 0)).normalize();
     }
-    applyHit(w, h.part, h.point, d, strength, h.uv);
+    applyHit(w, h.part, h.point, d, strength, h.face);
   });
 }
 function miss(n) {
@@ -748,7 +886,7 @@ function miss(n) {
   if (Math.random() < 0.35) say(pick(['Missed!', 'Ha!', 'Over here!', 'Nope 😏']), 1.1);
 }
 
-function applyHit(w, partName, point, dir, strength, uv) {
+function applyHit(w, partName, point, dir, strength, faceHit) {
   const b = parts[partName];
   const isHead = partName === 'head';
   const imp = w.imp * strength * (isHead ? 0.7 : 1);
@@ -786,8 +924,10 @@ function applyHit(w, partName, point, dir, strength, uv) {
     bruise = Math.min(1, bruise + 0.035);
     lastHitAt = performance.now();
     if (!faceImg) { expression = 'hit'; }
-    if (w.decal && uv) addFaceDecal(uv, w.decal);
-    else if (w.decal && w.decal !== 'hand') addFaceDecal(uvFromPoint(point), w.decal);
+    head.expr.winceT = 0.5;
+    if (Math.random() < 0.3 || strength > 1.4 || w.hitstop) head.expr.jawT = 0.35;
+    if (w.decal && faceHit) addFaceDecal(faceHit, w.decal);
+    else if (w.decal && w.decal !== 'hand') addFaceDecal(faceFromPoint(point), w.decal);
     faceDirty = true;
     if (Math.random() < 0.18) say(pick(OUCH), 1.1);
     if (stats.combo >= 8) dizzy = 2.5;
@@ -795,17 +935,19 @@ function applyHit(w, partName, point, dir, strength, uv) {
   idleTaunt = 0;
 }
 
-function uvFromPoint(point) {
+function faceFromPoint(point) {
   const dir = point.clone().sub(meshes.head.position).normalize();
   raycaster.set(point.clone().addScaledVector(dir, 0.3), dir.negate());
-  const hit = raycaster.intersectObject(head.mesh, false)[0];
-  return hit ? hit.uv : null;
+  const hit = raycaster.intersectObjects(head.mask ? [head.mask, head.mesh] : [head.mesh], false)[0];
+  return hit ? { uv: hit.uv, surf: hit.object === head.mask ? 'mask' : 'skin' } : null;
 }
-function addFaceDecal(uv, kind) {
-  if (!uv) return;
+function addFaceDecal(fh, kind) {
+  if (!fh || !fh.uv) return;
+  const uv = fh.uv;
   const hands_ = head.decals.filter((d) => d.kind === 'hand');
   if (kind === 'hand' && hands_.length >= 2) head.decals.splice(head.decals.indexOf(hands_[0]), 1);
-  head.decals.push({ x: uv.x * 1024, y: (1 - uv.y) * 1024, rot: rnd(0, 6.28), kind, size: rnd(0.8, 1.15), seed: Math.random() * 100, born: performance.now() });
+  const size = rnd(0.8, 1.15) * (kind === 'cream' ? 1.9 : kind === 'hand' ? 1 : 1.35);
+  head.decals.push({ surf: fh.surf, x: uv.x * 1024, y: (1 - uv.y) * 1024, rot: rnd(0, 6.28), kind, size, baseSize: size, seed: Math.random() * 100, born: performance.now() });
   if (head.decals.length > 14) head.decals.shift();
 }
 
@@ -1072,27 +1214,19 @@ function updateHead(dt, time) {
   const sq = head.squish;
   sq.v += (-sq.a * 260 - sq.v * 14) * dt; sq.a += sq.v * dt;
   head.inner.scale.set(1 + sq.a * 0.3, 1 - sq.a * 0.26, 1 + sq.a * 0.2);
-  // jelly dents
-  if (head.dents.length) {
-    const pos = head.geo.attributes.position, base = head.base, bn = head.baseNormals;
-    for (const d of head.dents) d.t += dt;
-    head.dents = head.dents.filter((d) => d.t < 1.4);
-    const R2 = 0.055 * 0.055 * 2;
-    for (let i = 0; i < pos.count; i++) {
-      const bx = base[i * 3], by = base[i * 3 + 1], bz = base[i * 3 + 2];
-      let off = 0;
-      for (const d of head.dents) {
-        const dx = bx - d.p.x, dy = by - d.p.y, dz = bz - d.p.z;
-        const dist2 = dx * dx + dy * dy + dz * dz;
-        if (dist2 > R2 * 4) continue;
-        off -= d.amp * Math.exp(-dist2 / R2) * Math.exp(-d.t * 5) * Math.cos(d.t * 26);
-      }
-      pos.setXYZ(i, bx + bn[i * 3] * off, by + bn[i * 3 + 1] * off, bz + bn[i * 3 + 2] * off);
-    }
-    pos.needsUpdate = true;
-    head.geo.computeVertexNormals();
-    if (!head.dents.length) { pos.array.set(base); pos.needsUpdate = true; head.geo.computeVertexNormals(); }
-  }
+  // jelly dents + facial expressions (vertex deformation)
+  for (const d of head.dents) d.t += dt;
+  head.dents = head.dents.filter((d) => d.t < 1.4);
+  const ex = head.expr;
+  ex.winceT = Math.max(0, ex.winceT - dt); ex.wince = ex.winceT > 0.2 ? 1 : ex.winceT / 0.2;
+  ex.jawT = Math.max(0, (ex.jawT || 0) - dt);
+  const jawTarget = koTimer > 0 ? 0.7 : ex.jawT > 0 ? 0.5 : 0;
+  ex.jaw += (jawTarget - ex.jaw) * Math.min(1, dt * 14);
+  ex.nextBlink -= dt;
+  if (ex.nextBlink <= 0) { ex.blinkT = 0; ex.nextBlink = rnd(2.2, 5.5); }
+  if (ex.blinkT >= 0) { ex.blinkT += dt; ex.blink = Math.sin(clamp(ex.blinkT / 0.17, 0, 1) * Math.PI); if (ex.blinkT > 0.17) { ex.blinkT = -1; ex.blink = 0; } }
+  deform(head.mesh, false);
+  if (head.mask) deform(head.mask, true);
   // expression for the cartoon face
   if (!faceImg) {
     const want = depleted || performance.now() - lastHitAt < 450 ? 'hit' : dizzy > 0 ? 'dizzy' : 'smug';
@@ -1107,6 +1241,33 @@ function updateHead(dt, time) {
   head.stars.visible = dizzy > 0;
   if (dizzy > 0) head.stars.children.forEach((s, i) => { const a = time * 4 + i * Math.PI / 2; s.position.set(Math.cos(a) * 0.17, 0.2 + Math.sin(a * 2) * 0.015, Math.sin(a) * 0.17); });
   head.stars.quaternion.copy(meshes.head.quaternion).invert();
+}
+
+const exprBuf = { arr: null };
+function deform(mesh, withExpr) {
+  const ud = mesh.userData, g = mesh.geometry, pos = g.attributes.position;
+  let active = head.dents.length > 0;
+  let off = null;
+  if (withExpr) {
+    if (!exprBuf.arr || exprBuf.arr.length !== ud.rest.length) exprBuf.arr = new Float32Array(ud.rest.length);
+    if (exprOffsets(exprBuf.arr) > 0.001) { off = exprBuf.arr; active = true; }
+  }
+  if (!active) { if (ud.dirty) { pos.array.set(ud.rest); pos.needsUpdate = true; g.computeVertexNormals(); ud.dirty = false; } return; }
+  ud.dirty = true;
+  const rest = ud.rest, rn = ud.restN, R2 = 0.055 * 0.055 * 2;
+  for (let i = 0; i < pos.count; i++) {
+    let bx = rest[i * 3], by = rest[i * 3 + 1], bz = rest[i * 3 + 2];
+    if (off) { bx += off[i * 3]; by += off[i * 3 + 1]; bz += off[i * 3 + 2]; }
+    let d = 0;
+    for (const dn of head.dents) {
+      const dx = bx - dn.p.x, dy = by - dn.p.y, dz = bz - dn.p.z, d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > R2 * 4) continue;
+      d -= dn.amp * Math.exp(-d2 / R2) * Math.exp(-dn.t * 5) * Math.cos(dn.t * 26);
+    }
+    pos.setXYZ(i, bx + rn[i * 3] * d, by + rn[i * 3 + 1] * d, bz + rn[i * 3 + 2] * d);
+  }
+  pos.needsUpdate = true;
+  g.computeVertexNormals();
 }
 
 function autoHit() {

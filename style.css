@@ -170,3 +170,9 @@ blockquote { font-style: italic; opacity: .9; line-height: 1.5; font-size: 16px;
 .bubble3d::after { content: ''; position: absolute; left: -12px; bottom: 6px; border: 8px solid transparent; border-right: 12px solid var(--ink); }
 @keyframes bubblePop { from { scale: .5; } to { scale: 1; } }
 @media (max-width: 640px) { .pop { font-size: 34px; padding: 18px 24px; } }
+
+.face-status { font-size: 13px; font-weight: 800; padding: 6px 10px; border-radius: 10px; border: 2px solid var(--ink); background: #fff; }
+.face-status.ok { background: #d7f8ec; }
+.face-status.warn { background: #fff1cc; }
+.face-status.busy::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 50%; border: 2px solid var(--ink); border-top-color: transparent; animation: spin .7s linear infinite; vertical-align: -1px; }
+@keyframes spin { to { transform: rotate(360deg); } }

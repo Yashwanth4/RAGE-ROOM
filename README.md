@@ -22,7 +22,9 @@ Two modes: **3D** (default) and **Classic 2D**.
 
 - **First-person view:** you see your own hands, boxing gloves, squeaky hammer, rubber chicken and so on, swinging at the dummy.
 - **Real ragdoll physics** (cannon-es): 11 jointed body parts on a wobbly floor spring that pulls the dummy back upright.
-- **A sculpted 3D head** with nose, brow, cheeks, chin and ears. The uploaded face is projected onto the front, and skin and hair colours are sampled from the photo so the rest of the head matches. Guides on the setup screen show where the eyes and mouth should sit.
+- **Face mesh from the photo:** on upload, on-device face detection (MediaPipe Face Landmarker) finds 478 landmarks. These build a 3D face mask in the shape of the person's own face: real jawline, nose and cheek depth, and an edge that blends into a head shaded with skin and hair colours sampled from the photo. The crop is lined up automatically.
+- **The face reacts:** it blinks while idle, squeezes its eyes shut and frowns when hit, and drops its jaw on big hits and at the K.O.
+- If no face is found (or for the mystery dummy), it falls back to a sculpted head with the photo projected onto the front, or a cartoon face.
 - **Jelly dents:** every hit dents the head right where it lands, wobbling back into shape. Blush and handprints build up and fade.
 - **Throwables are real projectiles:** tomatoes, pies and eggs fly in an arc and splat onto the face, the shirt or the walls.
 - **Fling:** grab any part of the body and throw it around.
@@ -57,6 +59,7 @@ The mic needs `localhost` or HTTPS. Deploy it anywhere static (GitHub Pages, Net
 
 ## Tech
 
+- [MediaPipe Tasks Vision](https://developers.google.com/mediapipe) 0.10 Face Landmarker (vendored, runs in-browser via WebAssembly)
 - [three.js](https://threejs.org/) r187 + [cannon-es](https://github.com/pmndrs/cannon-es) 0.20 (vendored, minified) for the 3D mode
 - [Matter.js](https://brm.io/matter-js/) 0.20 (vendored) for the 2D mode
 - Canvas 2D for all rendering. No image assets: the dummy, splats and effects are drawn in code
@@ -65,7 +68,7 @@ The mic needs `localhost` or HTTPS. Deploy it anywhere static (GitHub Pages, Net
 
 ## Roadmap ideas
 
-- Automatic face detection and alignment (MediaPipe face landmarks) so the photo snaps onto the 3D features
-- Blend shapes so the face reacts (wince, eyes shut) even with a photo
+- Head turned in the photo: handle yaw so side-on photos still look right
+- Mouth interior and teeth when the jaw drops
 - More arenas (office, kitchen, space), unlockable weapons
 - Daily mood log to see your anger trend over time (stored locally)
