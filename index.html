@@ -29,6 +29,7 @@
         <div class="face-row">
           <div class="crop-wrap">
             <canvas id="crop-canvas" width="240" height="240"></canvas>
+            <canvas id="crop-guide" width="240" height="240"></canvas>
             <div id="crop-empty" class="crop-empty">
               <div class="dummy-emoji">😠</div>
               <small>No photo yet</small>
@@ -41,7 +42,7 @@
             </label>
             <button id="btn-dummy" class="btn btn-ghost">🎭 Use mystery dummy</button>
             <div id="crop-controls" class="crop-controls hidden">
-              <small>Drag to position · zoom:</small>
+              <small>Drag so the eyes and mouth sit on the guides · zoom:</small>
               <input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1.4" />
             </div>
             <p class="privacy">🔒 Your photo never leaves your device. Nothing is uploaded, saved or shared.</p>
@@ -58,6 +59,14 @@
         <div id="anger-text" class="anger-text">7 / 10 — Properly fuming</div>
       </div>
 
+      <div class="mode-row">
+        <span>Mode:</span>
+        <div class="seg" id="mode-seg">
+          <button data-mode="3d" class="on">🧊 3D</button>
+          <button data-mode="2d">🎨 Classic 2D</button>
+        </div>
+      </div>
+
       <button id="btn-enter" class="btn btn-big">ENTER THE ROOM 🥊</button>
     </div>
   </section>
@@ -65,6 +74,8 @@
   <!-- ============ 2. ARENA ============ -->
   <section id="screen-arena" class="screen">
     <canvas id="game"></canvas>
+    <canvas id="game3d"></canvas>
+    <div id="loading3d" class="loading3d hidden">Building the room…</div>
 
     <div class="hud-top">
       <div class="rage-box">
@@ -131,9 +142,12 @@
     </div>
   </section>
 
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.min.js", "cannon-es": "./vendor/cannon-es.min.js" } }
+  </script>
   <script src="vendor/matter.min.js"></script>
   <script src="js/audio.js"></script>
   <script src="js/game.js"></script>
-  <script src="js/app.js"></script>
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>

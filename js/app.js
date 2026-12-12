@@ -1,5 +1,8 @@
 // Rage Room — app flow: setup → arena → cool-down
+// G is whichever engine is active: Game (2D, js/game.js) or Game3D (js/game3d.js)
+const game3dReady = import('./game3d.js').then((m) => m.default).catch((e) => { console.warn('3D unavailable', e); return null; });
 (() => {
+  let G = Game, mode = '3d', g3dInit = false;
   const $ = (id) => document.getElementById(id);
   const screens = { setup: $('screen-setup'), arena: $('screen-arena'), calm: $('screen-calm') };
   function show(name) { Object.entries(screens).forEach(([k, el]) => el.classList.toggle('active', k === name)); }
@@ -35,8 +38,21 @@
   // ------------------------------------------------------------ setup: photo crop
   const crop = $('crop-canvas'), cctx = crop.getContext('2d');
   let img = null, cz = 1.4, cx = 0, cy = 0, useDummy = true;
+  const guide = $('crop-guide').getContext('2d');
+  function drawGuides() {
+    guide.clearRect(0, 0, 240, 240);
+    if (!img) return;
+    // matches the 3D head's sculpted features (eyes, nose, mouth)
+    const k = 120 / 0.86;
+    guide.strokeStyle = 'rgba(255,255,255,.95)'; guide.lineWidth = 2; guide.setLineDash([4, 4]);
+    guide.shadowColor = 'rgba(0,0,0,.7)'; guide.shadowBlur = 3;
+    for (const sx of [-1, 1]) { guide.beginPath(); guide.ellipse(120 + sx * 0.34 * k, 120 - 0.12 * k, 15, 10, 0, 0, 7); guide.stroke(); }
+    guide.beginPath(); guide.moveTo(120, 120 - 0.02 * k); guide.lineTo(120, 120 + 0.16 * k); guide.stroke();
+    guide.beginPath(); guide.ellipse(120, 120 + 0.37 * k, 26, 7, 0, 0, 7); guide.stroke();
+  }
   function drawCrop() {
     cctx.clearRect(0, 0, 240, 240);
+    drawGuides();
     if (!img) return;
     const base = 240 / Math.min(img.width, img.height), sc = base * cz;
     cctx.drawImage(img, 120 - (img.width * sc) / 2 + cx, 120 - (img.height * sc) / 2 + cy, img.width * sc, img.height * sc);
@@ -65,17 +81,25 @@
   crop.addEventListener('pointerup', () => (drag = null));
   crop.addEventListener('wheel', (e) => { if (!img) return; e.preventDefault(); cz = Math.min(4, Math.max(1, cz - e.deltaY * 0.002)); $('crop-zoom').value = cz; drawCrop(); }, { passive: false });
   $('btn-dummy').addEventListener('click', () => {
-    img = null; useDummy = true; cctx.clearRect(0, 0, 240, 240);
+    img = null; useDummy = true; cctx.clearRect(0, 0, 240, 240); drawGuides();
     $('crop-empty').classList.remove('hidden'); $('crop-controls').classList.add('hidden'); $('photo-input').value = '';
     Sound.init(); Sound.play('pop');
   });
 
   function faceCanvas() {
     if (useDummy || !img) return null;
-    const c = document.createElement('canvas'); c.width = c.height = 256;
-    c.getContext('2d').drawImage(crop, 0, 0, 240, 240, 0, 0, 256, 256);
+    const N = 512, f = N / 240, c = document.createElement('canvas'); c.width = c.height = N;
+    const base = 240 / Math.min(img.width, img.height), sc = base * cz * f;
+    c.getContext('2d').drawImage(img, N / 2 - (img.width * sc) / 2 + cx * f, N / 2 - (img.height * sc) / 2 + cy * f, img.width * sc, img.height * sc);
     return c;
   }
+
+  // mode toggle
+  $('mode-seg').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    mode = b.dataset.mode; Sound.init(); Sound.play('click');
+    $('mode-seg').querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+  });
 
   // ------------------------------------------------------------ arena
   const bar = $('weapon-bar');
@@ -94,7 +118,7 @@
 
   function selectWeapon(id) {
     Sound.init(); Sound.play('click');
-    Game.setWeapon(id);
+    G.setWeapon(id);
     bar.querySelectorAll('.weapon').forEach((el) => el.classList.toggle('active', el.dataset.id === id));
   }
 
@@ -105,16 +129,16 @@
       const fill = $('rage-fill'); fill.style.width = pct + '%'; fill.classList.toggle('calm', r / max < 0.3);
       $('rage-status').textContent = status;
       const barEl = fill.parentElement; barEl.classList.remove('pulse'); void barEl.offsetWidth; barEl.classList.add('pulse');
-      $('hit-count').textContent = Game.stats.hits || 0;
-      $('best-combo').textContent = Game.stats.bestCombo || 0;
+      $('hit-count').textContent = G.stats.hits || 0;
+      $('best-combo').textContent = G.stats.bestCombo || 0;
     },
     onCombo(n) {
       const el = $('combo');
       if (n < 3) { el.classList.remove('show'); el.style.opacity = 0; return; }
       el.textContent = `${n}x COMBO!`; el.style.opacity = '';
       el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
-      $('hit-count').textContent = Game.stats.hits;
-      $('best-combo').textContent = Game.stats.bestCombo;
+      $('hit-count').textContent = G.stats.hits;
+      $('best-combo').textContent = G.stats.bestCombo;
     },
     onToast(t) {
       const el = $('toast'); el.textContent = t;
@@ -126,28 +150,48 @@
   };
   Game.init($('game'), hooks);
 
-  $('btn-enter').addEventListener('click', () => {
+  async function pickEngine() {
+    if (mode !== '3d') return Game;
+    const g3 = await game3dReady;
+    if (!g3) return Game;
+    if (!g3dInit) {
+      try { g3.init($('game3d'), hooks); g3dInit = true; }
+      catch (err) { console.warn('WebGL failed, using 2D', err); hooks.onToast('3D not supported here, using 2D'); mode = '2d'; return Game; }
+    }
+    return g3;
+  }
+
+  $('btn-enter').addEventListener('click', async () => {
     Sound.init(); Sound.play('punch');
     session = { name: $('target-name').value, anger: +anger.value, face: faceCanvas(), startedAt: Date.now() };
     $('btn-done').textContent = 'I feel better ✨';
     show('arena');
-    requestAnimationFrame(() => Game.start(session));
+    $('loading3d').classList.toggle('hidden', mode !== '3d');
+    G = await pickEngine();
+    screens.arena.classList.toggle('mode3d', G !== Game);
+    $('hint').textContent = G !== Game
+      ? 'Tap or swipe on them to hit · Fling tool: drag a limb · 1-9 to switch weapons'
+      : 'Tap or swipe on them to hit · drag a limb to fling · 1-9 to switch';
+    $('hint').style.opacity = '';
+    bar.querySelectorAll('.weapon').forEach((el) => el.classList.toggle('active', el.dataset.id === 'slap'));
+    G.setWeapon('slap');
+    requestAnimationFrame(() => { G.start(session); $('loading3d').classList.add('hidden'); });
     setTimeout(() => $('hint').style.opacity = 0, 9000);
   });
 
   $('btn-mute').addEventListener('click', toggleMute);
   function toggleMute() { Sound.setMuted(!Sound.muted); $('btn-mute').textContent = Sound.muted ? '🔇' : '🔊'; }
-  $('btn-reset').addEventListener('click', () => Game.reset());
-  $('btn-done').addEventListener('click', () => { stopMic(); Game.stop(); startCalm(); });
+  $('btn-reset').addEventListener('click', () => G.reset());
+  $('btn-done').addEventListener('click', () => { stopMic(); G.stop(); startCalm(); });
 
   window.addEventListener('keydown', (e) => {
     if (!screens.arena.classList.contains('active') || e.target.tagName === 'INPUT') return;
     const n = parseInt(e.key, 10);
     if (n >= 1 && n <= Game.WEAPONS.length) selectWeapon(Game.WEAPONS[n - 1].id);
     else if (e.key === '0') toggleMic();
-    else if (e.key === ' ') { e.preventDefault(); Sound.init(); Game.autoHit(); }
+    else if (e.key === ' ') { e.preventDefault(); Sound.init(); G.autoHit(); }
     else if (e.key === 'm' || e.key === 'M') toggleMute();
-    else if (e.key === 'r' || e.key === 'R') Game.reset();
+    else if (e.key === 'r' || e.key === 'R') G.reset();
   });
 
   // ------------------------------------------------------------ microphone scream
@@ -168,7 +212,7 @@
         an.getFloatTimeDomainData(buf);
         let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
         const level = Math.min(1, Math.sqrt(sum / buf.length) * 5);
-        Game.scream(level);
+        G.scream(level);
         mic.raf = requestAnimationFrame(tick);
       };
       tick();
@@ -277,7 +321,7 @@
 
   $('btn-results').addEventListener('click', () => {
     const before = session.anger, after = +$('anger-after').value;
-    const st = Game.stats;
+    const st = G.stats;
     const drop = before > 0 ? Math.round(((before - after) / before) * 100) : 0;
     const fav = Object.entries(st.weapons || {}).sort((a, b) => b[1] - a[1])[0];
     const favW = fav ? Game.WEAPONS.find((w) => w.id === fav[0]) : null;
@@ -300,7 +344,7 @@
   $('btn-again').addEventListener('click', () => {
     Sound.stopCalm(); cancelAnimationFrame(calmRaf);
     show('arena');
-    requestAnimationFrame(() => Game.resume());
+    requestAnimationFrame(() => G.resume());
   });
   $('btn-new').addEventListener('click', () => {
     Sound.stopCalm(); cancelAnimationFrame(calmRaf);
