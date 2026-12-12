@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Rage Room — slap it out, breathe it out</title>
+  <meta name="description" content="A private online rage room. Put a face on the ragdoll, let it all out, then cool down." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bangers&family=Nunito:wght@400;700;900&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- ============ 1. SETUP ============ -->
+  <section id="screen-setup" class="screen active">
+    <div class="setup-bg"></div>
+    <div class="setup-card">
+      <h1 class="logo">RAGE<span>ROOM</span></h1>
+      <p class="tagline">Slap it out. Breathe it out. Walk away lighter.</p>
+
+      <div class="step">
+        <div class="step-label"><b>1</b> Who's getting on your nerves?</div>
+        <input id="target-name" type="text" maxlength="14" placeholder="Their name (optional)" autocomplete="off" />
+      </div>
+
+      <div class="step">
+        <div class="step-label"><b>2</b> Give the dummy a face</div>
+        <div class="face-row">
+          <div class="crop-wrap">
+            <canvas id="crop-canvas" width="240" height="240"></canvas>
+            <div id="crop-empty" class="crop-empty">
+              <div class="dummy-emoji">😠</div>
+              <small>No photo yet</small>
+            </div>
+          </div>
+          <div class="face-actions">
+            <label class="btn btn-primary file-btn">
+              📸 Upload photo
+              <input id="photo-input" type="file" accept="image/*" hidden />
+            </label>
+            <button id="btn-dummy" class="btn btn-ghost">🎭 Use mystery dummy</button>
+            <div id="crop-controls" class="crop-controls hidden">
+              <small>Drag to position · zoom:</small>
+              <input id="crop-zoom" type="range" min="1" max="4" step="0.01" value="1.4" />
+            </div>
+            <p class="privacy">🔒 Your photo never leaves your device. Nothing is uploaded, saved or shared.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-label"><b>3</b> How angry are you right now?</div>
+        <div class="anger-row">
+          <input id="anger" type="range" min="1" max="10" step="1" value="7" />
+          <div id="anger-face" class="anger-face">😡</div>
+        </div>
+        <div id="anger-text" class="anger-text">7 / 10 — Properly fuming</div>
+      </div>
+
+      <button id="btn-enter" class="btn btn-big">ENTER THE ROOM 🥊</button>
+    </div>
+  </section>
+
+  <!-- ============ 2. ARENA ============ -->
+  <section id="screen-arena" class="screen">
+    <canvas id="game"></canvas>
+
+    <div class="hud-top">
+      <div class="rage-box">
+        <div class="rage-label"><span>RAGE</span><span id="rage-status">Fuming</span></div>
+        <div class="rage-bar"><div id="rage-fill"></div><div class="rage-shine"></div></div>
+      </div>
+      <div class="stats">
+        <div><span id="hit-count">0</span><small>hits</small></div>
+        <div><span id="best-combo">0</span><small>best combo</small></div>
+      </div>
+      <div class="top-btns">
+        <button id="btn-mute" class="icon-btn" title="Mute (M)">🔊</button>
+        <button id="btn-reset" class="icon-btn" title="Reset dummy (R)">🔄</button>
+        <button id="btn-done" class="btn btn-done">I feel better ✨</button>
+      </div>
+    </div>
+
+    <div id="combo" class="combo"></div>
+    <div id="toast" class="toast"></div>
+
+    <div class="weapon-bar" id="weapon-bar"></div>
+    <div class="hint" id="hint">Tap or swipe on them to hit · drag a limb to fling · 1-9 to switch</div>
+  </section>
+
+  <!-- ============ 3. COOL DOWN ============ -->
+  <section id="screen-calm" class="screen">
+    <canvas id="calm-canvas"></canvas>
+    <div class="calm-stage" id="stage-release">
+      <h2>Now, let them go.</h2>
+      <p>You don't have to carry this with you.</p>
+      <div class="release-face-wrap"><canvas id="release-face" width="220" height="220"></canvas></div>
+      <button id="btn-release" class="btn btn-calm">🎈 Let it go</button>
+    </div>
+
+    <div class="calm-stage hidden" id="stage-breathe">
+      <div class="breathe-wrap">
+        <div class="breathe-ring"></div>
+        <div class="breathe-circle" id="breathe-circle"><span id="breathe-text">Get ready…</span></div>
+      </div>
+      <p class="breathe-sub" id="breathe-sub">Three slow breaths. Follow the circle.</p>
+      <button id="btn-skip-breathe" class="btn btn-link">skip</button>
+    </div>
+
+    <div class="calm-stage hidden" id="stage-reflect">
+      <h2>How angry are you now?</h2>
+      <div class="anger-row">
+        <input id="anger-after" type="range" min="0" max="10" step="1" value="3" />
+        <div id="anger-after-face" class="anger-face">🙂</div>
+      </div>
+      <div id="anger-after-text" class="anger-text"></div>
+      <button id="btn-results" class="btn btn-calm">See my session</button>
+    </div>
+
+    <div class="calm-stage hidden" id="stage-results">
+      <div class="result-card">
+        <div class="result-delta" id="result-delta"></div>
+        <div class="result-grid" id="result-grid"></div>
+        <blockquote id="affirmation"></blockquote>
+      </div>
+      <div class="result-btns">
+        <button id="btn-again" class="btn btn-calm">🥊 Back to the room</button>
+        <button id="btn-new" class="btn btn-link">Start fresh</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="vendor/matter.min.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/game.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
